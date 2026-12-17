@@ -40,6 +40,22 @@ claude  2842282  busy    3h46m  pts/4  flux:0.0  ~/src/flux       flux --resume
 claude  2843101  idle    3h45m  pts/9  api:0.0   ~/src/flux-api   flux-api --resume
 ```
 
+## agent-start
+
+Starts Claude Code or Codex in a directory, in a new tmux session named after
+it, and attaches to the session.
+
+```
+agent-start ~/src/flux                  # claude, in tmux session flux
+agent-start ~/src/flux -- --resume      # arguments after -- go to the agent
+agent-start -k codex -s flux-codex ~/src/flux
+agent-start -d ~/src/flux               # don't attach; print the pane (flux:0.0)
+```
+
+Claude runs as the account the directory belongs to (see
+[claude-user](#claude-user)), or as `-a ACCOUNT`. If the agent fails, its pane
+stays open with the error. Needs tmux.
+
 ## claude-sync
 
 Two-way sync of Claude Code sessions with another machine over ssh and rsync,

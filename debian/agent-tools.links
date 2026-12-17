@@ -1,4 +1,5 @@
 usr/lib/agent-tools/agent_install.py usr/bin/agent-install
 usr/lib/agent-tools/agent_ps.py usr/bin/agent-ps
+usr/lib/agent-tools/agent_start.py usr/bin/agent-start
 usr/lib/agent-tools/claude_sync.py usr/bin/claude-sync
 usr/lib/agent-tools/claude_user.py usr/bin/claude-user
