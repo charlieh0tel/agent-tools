@@ -1,3 +1,10 @@
+agent-tools (1.5.1) unstable; urgency=medium
+
+  * agent-start: ^Z suspends the agent to a bash prompt, where fg resumes
+    it, instead of wedging the session.
+
+ -- Christopher Hoover <ch@murgatroid.com>  Thu, 17 Dec 2026 09:10:02 -0800
+
 agent-tools (1.5.0) unstable; urgency=medium
 
   * agent-start (new): start Claude Code or Codex in a directory, in a new
