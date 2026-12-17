@@ -2,7 +2,7 @@ Source: agent-tools
 Section: utils
 Priority: optional
 Maintainer: Christopher Hoover <ch@murgatroid.com>
-Build-Depends: debhelper-compat (= 13), python3 (>= 3.10), python3-pytest, rsync (>= 3.2.3)
+Build-Depends: debhelper-compat (= 13), python3 (>= 3.10), python3-pytest, rsync (>= 3.2.3), tmux
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 Homepage: https://github.com/charlieh0tel/agent-tools
@@ -20,6 +20,9 @@ Description: Small tools for working with coding agents
  working directory, age, tty and tmux pane. Detection is process-based
  (ps and /proc), and Claude rows are enriched from the per-session
  metadata Claude Code writes under ~/.claude/sessions.
+ .
+ agent-start starts Claude Code or Codex in a directory, in a new tmux
+ session.
  .
  claude-sync syncs Claude Code sessions between two machines over ssh
  and rsync, so a session can be resumed on either one.

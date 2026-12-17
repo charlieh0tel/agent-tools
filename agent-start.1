@@ -1,0 +1,64 @@
+.TH AGENT-START 1 "2026-12-17" "agent-tools" "User Commands"
+.SH NAME
+agent-start \- start a coding agent in a directory under tmux
+.SH SYNOPSIS
+.B agent-start
+[\fB\-k\fR \fBclaude\fR|\fBcodex\fR] [\fB\-a\fR \fIaccount\fR]
+[\fB\-s\fR \fIname\fR] [\fB\-d\fR] [\fIdir\fR] [\fB\-\-\fR \fIarg\fR ...]
+.SH DESCRIPTION
+.B agent-start
+creates a
+.BR tmux (1)
+session, runs Claude Code or Codex in it with
+.I dir
+(default: the current directory) as its working directory, and attaches to it,
+or switches to it when run inside tmux. Arguments after
+.B \-\-
+go to the agent.
+.PP
+When the agent exits its session closes, unless it failed: then the pane stays
+open so that its error can be read.
+.PP
+Claude Code runs as the
+.BR claude\-user (1)
+account
+.I dir
+belongs to, whatever
+.B CLAUDE_CONFIG_DIR
+is in the environment. The variables Claude Code sets for the commands it runs
+are removed, so an agent can start another with
+.BR agent-start .
+The rest of the agent's environment is the tmux server's, as for any tmux
+session.
+.SH OPTIONS
+.TP
+.BR \-k ", " \-\-kind " \fIkind\fR"
+The agent to start:
+.B claude
+(the default) or
+.BR codex .
+.TP
+.BR \-a ", " \-\-account " \fIaccount\fR"
+Run Claude Code as this account instead. Only for
+.BR claude .
+.TP
+.BR \-s ", " \-\-session " \fIname\fR"
+Name of the tmux session (default: the last component of
+.IR dir ).
+Characters other than letters, digits,
+.B _
+and
+.B \-
+become
+.BR _ .
+It is an error if a session of that name exists.
+.TP
+.BR \-d ", " \-\-detach
+Don't attach; print the agent's pane, as
+.BR agent\-ps (1)
+shows it. This is also what happens when standard input or output is not a
+terminal.
+.SH SEE ALSO
+.BR agent\-ps (1),
+.BR claude\-user (1),
+.BR tmux (1)
