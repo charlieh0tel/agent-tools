@@ -19,6 +19,7 @@ FAKE_AGENT = """#!/bin/sh
 } > "$HOME/out.tmp"
 mv "$HOME/out.tmp" "$HOME/out"
 [ "$1" = fail ] && exit 3
+[ "$1" = quit ] && exit 0
 exec sleep 60
 """
 
@@ -42,6 +43,7 @@ def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("CLAUDE_USER_CONFIG", str(config))
     monkeypatch.setattr(agent_start, "claude_exe", lambda: str(bin_dir / "claude"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("HISTFILE", raising=False)
     return home
 
 
@@ -162,3 +164,55 @@ def test_pane_of_a_failed_agent_stays(home, tmux):
     agent_start.main(["-d", "-s", "one", str(home), "--", "fail"])
     status = wait_for(lambda: tmux("list-panes", "-a", "-F", "#{pane_dead_status}"))
     assert status == "3"
+
+
+@needs_tmux
+def test_session_closes_when_the_agent_exits(home, tmux):
+    agent_start.main(["-d", "-s", "other", str(home)])
+    agent_start.main(["-d", "-s", "one", str(home), "--", "quit"])
+    wait_for(lambda: tmux("list-sessions", "-F", "#{session_name}") == "other")
+
+
+@needs_tmux
+def test_suspended_agent_can_be_resumed(home, tmux):
+    (home / ".bashrc").write_text("touch ~/bashrc-read\n")
+
+    def running(command: str) -> bool:
+        return tmux("list-panes", "-a", "-F", "#{pane_current_command}") == command
+
+    agent_start.main(["-d", "-s", "one", str(home)])
+    wait_for(lambda: running("sleep"))
+    assert not (home / "bashrc-read").exists()
+    tmux("send-keys", "-t", "=one:", "C-z")
+    wait_for(lambda: running("bash"))
+    wait_for((home / "bashrc-read").exists)
+    tmux("send-keys", "-t", "=one:", "fg", "Enter")
+    wait_for(lambda: running("sleep"))
+    tmux("send-keys", "-t", "=one:", "C-c")
+    wait_for(lambda: running("bash"))
+    tmux("send-keys", "-t", "=one:", "false", "Enter", "C-d")
+    wait_for(lambda: tmux("list-sessions") == "")
+
+
+@needs_tmux
+@pytest.mark.parametrize("end", ["quit", "kill", "suspend"])
+def test_bash_history_is_not_truncated(end, home, tmux):
+    """An interactive bash cuts ~/.bash_history to 500 lines unless ~/.bashrc says otherwise."""
+    (home / ".bashrc").write_text("HISTSIZE=1000\nHISTFILESIZE=2000\nshopt -s histappend\n")
+    history = home / ".bash_history"
+    lines = [f"echo {i}" for i in range(1500)]
+    history.write_text("\n".join(lines) + "\n")
+
+    agent_start.main(["-d", "-s", "one", str(home), "--", end])
+    if end != "quit":
+        pid = int(wait_for(lambda: tmux("list-panes", "-a", "-F", "#{pane_pid}")))
+        agent_output(home)
+        if end == "suspend":
+            tmux("send-keys", "-t", "=one:", "C-z")
+            wait_for(lambda: tmux("list-panes", "-a", "-F", "#{pane_current_command}") == "bash")
+            tmux("send-keys", "-t", "=one:", "true", "Enter", "C-d", "C-d")
+        else:
+            tmux("kill-session", "-t", "=one")
+        wait_for(lambda: not Path(f"/proc/{pid}").exists())
+    wait_for(lambda: tmux("list-sessions") == "")
+    assert history.read_text().splitlines()[: len(lines)] == lines

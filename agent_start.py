@@ -4,6 +4,9 @@
 tmux runs the agent with the tmux server's environment, not the caller's, and that can
 be left over from another agent's session. So the agent is run through env(1), which
 sets the directory's claude-user account and drops the variables that identify a session.
+
+The agent is a job of an interactive bash, so that ^Z suspends it to a prompt where fg
+resumes it. As the pane's own process it would have no shell to wake it again.
 """
 
 import argparse
@@ -28,6 +31,21 @@ SESSION_VARS = (
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "CLAUDE_CODE_SESSION_ID",
 )
+# Startup file of the pane's bash, whose arguments are the agent's command. It ends with
+# the agent, and gives a prompt only once the agent is suspended. From then on it exits
+# with 0, or remain-on-exit would keep the pane if the last command typed had failed.
+# bash turns on job control only after its startup files, hence set -m.
+BASH_RC = r"""
+set -m
+"$@"
+status=$?
+[ -n "$(jobs -sp)" ] || exit "$status"
+unset status
+trap 'exit 0' EXIT
+[ ! -f ~/.bashrc ] || . ~/.bashrc
+"""
+# Gives an interactive bash $0 as its startup file and the arguments as its own.
+BASH_WRAPPER = 'exec bash --rcfile <(printf %s "$0") -i -s -- "$@"'
 PANE_FORMAT = "#{session_name}:#{window_index}.#{pane_index}"
 
 
@@ -57,6 +75,11 @@ def agent_command(kind: str, directory: Path, account: str | None, args: list[st
     return ["env", *unsets, *assign, find_agent(kind), *args]
 
 
+def as_job(command: list[str]) -> list[str]:
+    """command run as a job of an interactive bash."""
+    return ["bash", "-c", BASH_WRAPPER, BASH_RC, *command]
+
+
 def tmux_word(arg: str) -> str:
     """arg as tmux's command line takes it: a trailing ; would end the command."""
     return arg[:-1] + r"\;" if arg.endswith(";") else arg
@@ -66,7 +89,7 @@ def start(name: str, directory: Path, command: list[str]) -> str:
     """Run command in a new detached session and return its pane. The pane stays open if
     the command fails, so that its error can be read."""
     cmd = ["tmux", "new-session", "-d", "-P", "-F", PANE_FORMAT, "-s", name]
-    cmd += map(tmux_word, command)
+    cmd += map(tmux_word, as_job(command))
     cmd += [";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "failed"]
     # cwd, not -c: tmux expands formats such as #{...} in -c.
     try:
