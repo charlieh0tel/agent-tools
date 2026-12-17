@@ -54,7 +54,8 @@ agent-start -d ~/src/flux               # don't attach; print the pane (flux:0.0
 
 Claude runs as the account the directory belongs to (see
 [claude-user](#claude-user)), or as `-a ACCOUNT`. If the agent fails, its pane
-stays open with the error. Needs tmux.
+stays open with the error. `^Z` suspends it to a bash prompt, and `fg` resumes
+it. Needs tmux and bash.
 
 ## claude-sync
 

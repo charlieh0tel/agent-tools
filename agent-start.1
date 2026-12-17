@@ -19,6 +19,13 @@ go to the agent.
 When the agent exits its session closes, unless it failed: then the pane stays
 open so that its error can be read.
 .PP
+.B ^Z
+suspends the agent to a
+.BR bash (1)
+prompt in the pane, where
+.B fg
+resumes it. Once it has been suspended, the session closes when that shell exits.
+.PP
 Claude Code runs as the
 .BR claude\-user (1)
 account
