@@ -1,13 +1,13 @@
-.TH CLAUDE-SYNC 1 "2026-10-11" "agent-tools" "User Commands"
+.TH CLAUDE-SYNC 1 "2026-12-19" "agent-tools" "User Commands"
 .SH NAME
 claude-sync \- two-way sync of Claude Code sessions between machines
 .SH SYNOPSIS
 .B claude-sync sync
 .I host
-[\fB\-\-project\fR \fIDIR\fR | \fB\-\-all\fR] [\fB\-\-account\fR \fIname\fR] [\fB\-\-config\fR] [\fB\-n\fR] [\fB\-\-allow\-deletes\fR]
+[\fB\-\-project\fR \fIDIR\fR | \fB\-\-all\fR] [\fB\-a\fR \fIname\fR] [\fB\-\-config\fR] [\fB\-n\fR] [\fB\-\-allow\-deletes\fR]
 .br
 .B claude-sync mv
-[\fB\-\-account\fR \fIname\fR] [\fB\-n\fR]
+[\fB\-a\fR \fIname\fR] [\fB\-n\fR]
 .I old new
 .br
 .B claude-sync split
@@ -62,7 +62,7 @@ Sync the sessions of the project in
 .B \-\-all
 Sync every project.
 .TP
-.BI \-\-account " name"
+.BR \-a ", " \-\-account " \fIname\fR"
 Sync this account instead of the project's; see
 .BR ACCOUNTS .
 .TP
@@ -110,6 +110,16 @@ and
 .B \-n
 prints what it would do.
 .PP
+If
+.I new
+belongs to another account than
+.IR old ,
+the sessions are then moved to that account's Claude dir, as
+.B claude\-user add
+does. With
+.B \-\-account
+they stay in that account's.
+.PP
 Run it on both machines before the next sync. Run on one only, a sync with
 .B \-\-all
 would delete the old project's files on the other machine.
@@ -138,20 +148,23 @@ a config, everything is in
 as before.
 .SH SPLITTING ACCOUNTS
 .B claude-sync split
-moves sessions out of one account's Claude dir, by default the default
-account's
-.IR ~/.claude ,
-into another's: what is needed to sort a
+moves sessions to the Claude dir of the account their directory belongs to,
+from whichever Claude dir here holds them: what is needed to sort a
 .I ~/.claude
 that held every account before
 .BR claude\-user (1)
-was set up. With
+was set up. It is
+.BR "claude\-user tidy" ,
+which is the name to prefer;
+.B claude\-user add
+and
+.B rm
+do the same for the directories they change. With
 .IR dir ,
 the sessions of
 .I dir
-and the directories inside it go to
-.IR dir 's
-account, or to the one named with
+and the directories inside it go to the account each belongs to, or all to
+the one named with
 .BR \-\-to .
 With
 .BR \-\-all ,
@@ -163,7 +176,7 @@ of that name in
 else the one existing directory whose name the project's encodes to, and the
 project is skipped if neither tells.
 .B \-\-from
-names the account to move out of.
+moves out of that account's Claude dir only.
 .PP
 For each project it moves the project directory under
 .I projects

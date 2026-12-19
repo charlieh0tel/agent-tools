@@ -25,7 +25,7 @@ and working directory.
 ./agent_ps               # table
 ./agent_ps --json        # machine-readable
 ./agent_ps --cwd-only    # unique cwds
-./agent_ps --kind codex  # filter
+./agent_ps -k codex      # filter
 ./agent_ps --tree        # show child processes
 ./agent_ps --wide        # do not truncate INFO to the terminal width
 ```
@@ -93,6 +93,8 @@ claude-user init personal             # create ~/.claude-personal with its setti
 claude-user login personal            # log it in, from an empty temp dir
 claude-user add personal ~/src        # ~/src and everything in it is personal...
 claude-user add work ~/src/impulse    # ...except this: the longest match wins
+claude-user add work                  # this project is work's for now: its history moves along
+claude-user rm                        # ...and back
 claude-user                           # which account applies here, and why
 claude-user run --resume              # claude as that account
 alias claude='claude-user run'
@@ -102,8 +104,11 @@ claude-user diagnose                  # missing logins, stray dirs, misplaced pr
 The settings live in `~/.config/claude-user/config`. See `claude-user(1)`.
 `claude-sync` syncs and moves the sessions of the project's account, and the
 other machine finds that account's directory from its own config.
-`claude-sync split --all` sorts a `~/.claude` that held every account: each
-project's sessions, prompts and settings move to the account it belongs to.
+`add` and `rm` move the history (sessions, memory, prompts, settings) of the
+projects in a directory to the account it now belongs to, and change nothing
+if they can't, as while a session runs there; `-n` shows what would move.
+`claude-user tidy --all` does that for every project: it sorts a `~/.claude`
+that held every account.
 
 ## Install (Debian/Ubuntu)
 

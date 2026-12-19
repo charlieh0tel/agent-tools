@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -255,9 +256,9 @@ def test_diagnose_finds_problems(home, capsys):
         "problem   lab  ~/.claude-lab: missing; create it with: claude-user init lab",
         "ok        personal  ~/.claude: logged in as me@work",
         "problem   personal  ~/.claude: holds 2 projects of lab; "
-        "move them with: claude-sync split --all",
+        "move them with: claude-user tidy --all",
         "problem   personal  ~/.claude: holds 1 projects of work; "
-        "move them with: claude-sync split --all",
+        "move them with: claude-user tidy --all",
         "ok        work  ~/.claude-work: logged in as me@work",
         "problem   personal, work are all logged in as me@work",
         "problem   ~/.claude-old: no account uses it; it holds sessions or logins",
@@ -280,7 +281,7 @@ def test_diagnose_an_account_that_is_not_logged_in(home, capsys):
         "problem   (unnamed default)  ~/.claude: not logged in; log in with: claude auth login",
         "problem   lab  ~/.claude-lab: not logged in; log in with: claude-user login lab",
         "problem   lab  ~/.claude-lab: holds 1 projects of the default account; "
-        "move them with: claude-sync split --all --from lab",
+        "move them with: claude-user tidy --all",
     ]
 
 
@@ -314,3 +315,125 @@ def test_diagnose_finds_a_memory_only_project_from_history(home, capsys):
     with pytest.raises(SystemExit):
         claude_user.main(["diagnose"])
     assert "  ~/src/old-name  (default)  from history; gone" in capsys.readouterr().out
+
+
+# ---------------------------------------------- history follows the directory
+
+
+def proc_start(pid: int) -> str:
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+@pytest.fixture
+def flux(home) -> Path:
+    """A project of the default account, personal, with a session, a prompt and settings."""
+    write_config(home, "default = personal\n")
+    (home / ".claude-work").mkdir()
+    cwd = home / "src" / "impulse" / "flux"
+    session(home / ".claude" / "projects" / claude_sync.encode(str(cwd)), cwd)
+    (home / ".claude" / "history.jsonl").write_text(
+        json.dumps({"display": "fix it", "project": str(cwd)}) + "\n"
+    )
+    (home / ".claude.json").write_text(json.dumps({"projects": {str(cwd): {"trust": 1}}}))
+    (home / ".claude-work" / ".claude.json").write_text("{}")
+    return cwd
+
+
+def holder(home: Path, cwd: Path) -> list[str]:
+    """The Claude dirs that hold cwd's project."""
+    enc = claude_sync.encode(str(cwd))
+    return sorted(d.name for d in home.glob(".claude*") if (d / "projects" / enc).is_dir())
+
+
+def prompts(claude_dir: Path) -> list[str]:
+    history = claude_dir / "history.jsonl"
+    return [json.loads(line)["display"] for line in history.open()] if history.exists() else []
+
+
+def test_add_moves_the_history_and_rm_moves_it_back(home, flux, capsys, monkeypatch):
+    monkeypatch.chdir(flux)
+    claude_user.main(["add", "work"])
+    assert "~/src/impulse/flux = work" in config_text(home)
+    assert holder(home, flux) == [".claude-work"]
+    assert prompts(home / ".claude-work") == ["fix it"]
+    assert prompts(home / ".claude") == []
+    assert json.loads((home / ".claude-work" / ".claude.json").read_text())["projects"] == {
+        str(flux): {"trust": 1}
+    }
+    assert f"move      {flux} -> work" in capsys.readouterr().out
+    claude_user.main(["rm"])
+    assert "flux" not in config_text(home)
+    assert holder(home, flux) == [".claude"]
+    assert prompts(home / ".claude") == ["fix it"]
+    claude_user.main(["add", "work"])
+    claude_user.main(["add", "personal"])  # back by name
+    assert holder(home, flux) == [".claude"]
+
+
+def test_add_and_rm_dry_runs_change_nothing(home, flux, capsys):
+    before = config_text(home)
+    claude_user.main(["add", "-n", "work", str(flux)])
+    out = capsys.readouterr().out
+    assert "config    ~/src/impulse/flux = work" in out
+    assert f"move      {flux} -> work" in out
+    assert (config_text(home), holder(home, flux)) == (before, [".claude"])
+    claude_user.main(["add", "work", str(flux)])
+    before = config_text(home)
+    claude_user.main(["rm", "-n", str(flux)])
+    assert "config    remove ~/src/impulse/flux" in capsys.readouterr().out
+    assert (config_text(home), holder(home, flux)) == (before, [".claude-work"])
+
+
+def test_add_of_a_parent_moves_the_projects_inside_but_not_another_accounts(home, flux):
+    other = home / "src" / "impulse-old"
+    session(home / ".claude" / "projects" / claude_sync.encode(str(other)), other)
+    (home / ".claude-lab").mkdir()
+    claude_user.main(["add", "lab", str(other)])
+    claude_user.main(["add", "work", "~/src"])
+    assert holder(home, flux) == [".claude-work"]
+    assert holder(home, other) == [".claude-lab"]
+
+
+def test_add_changes_nothing_while_a_session_runs_there(home, flux):
+    pid = os.getpid()
+    record = {"pid": pid, "sessionId": "s", "procStart": proc_start(pid), "cwd": str(flux)}
+    (home / ".claude" / "sessions").mkdir()
+    (home / ".claude" / "sessions" / f"{pid}.json").write_text(json.dumps(record))
+    before = config_text(home)
+    with pytest.raises(SystemExit, match="close the sessions"):
+        claude_user.main(["add", "work", str(flux)])
+    assert (config_text(home), holder(home, flux)) == (before, [".claude"])
+
+
+def test_add_changes_nothing_when_the_account_has_no_dir(home, flux):
+    before = config_text(home)
+    with pytest.raises(SystemExit, match="claude-user init lab"):
+        claude_user.main(["add", "lab", str(flux)])
+    assert (config_text(home), holder(home, flux)) == (before, [".claude"])
+    claude_user.main(["add", "lab", str(home / "src" / "impulse-old")])  # no history: fine
+    assert "impulse-old = lab" in config_text(home)
+
+
+def test_add_changes_nothing_when_the_target_holds_a_different_file(home, flux):
+    clash = home / ".claude-work" / "projects" / claude_sync.encode(str(flux)) / "s.jsonl"
+    clash.parent.mkdir(parents=True)
+    clash.write_text("other\n")
+    before = config_text(home)
+    with pytest.raises(SystemExit, match="differs"):
+        claude_user.main(["add", "work", str(flux)])
+    assert config_text(home) == before
+    assert (home / ".claude" / "projects" / claude_sync.encode(str(flux)) / "s.jsonl").exists()
+
+
+def test_tidy(home, flux, capsys, monkeypatch):
+    write_config(home, "default = personal\n[dirs]\n~/src/impulse = work\n")  # by hand
+    monkeypatch.chdir(home / "src" / "impulse-old")
+    claude_user.main(["tidy"])
+    assert "nothing to move" in capsys.readouterr().out
+    claude_user.main(["tidy", "-n", "--all"])
+    assert holder(home, flux) == [".claude"]
+    claude_user.main(["tidy", str(flux)])
+    assert holder(home, flux) == [".claude-work"]
+    write_config(home, "default = personal\n")
+    claude_user.main(["tidy", "--all"])
+    assert holder(home, flux) == [".claude"]

@@ -772,10 +772,42 @@ class AccountTest(AccountFixture):
         self.assertEqual(list(account_config["projects"]), [str(new)])
         self.assertEqual(json.loads((self.here / ".claude.json").read_text()), config)
 
-    def test_mv_warns_when_the_new_path_has_another_account(self):
+    def personal_session(self) -> Path:
+        proj = self.here / ".claude-personal" / "projects" / self.enc
+        proj.mkdir(parents=True)
+        (proj / f"{U1}.jsonl").write_text(json.dumps({"cwd": str(self.project_dir)}) + "\n")
+        return proj
+
+    def test_mv_to_another_accounts_directory_takes_the_sessions_there(self):
+        proj = self.personal_session()
         (self.here / "elsewhere").mkdir()
-        out = self.run_sync("mv", str(self.project_dir), str(self.here / "elsewhere" / "demo"))
-        self.assertIn("belongs to account work", out)
+        new = self.here / "elsewhere" / "demo"  # not under ~/src: account work
+        enc = claude_sync.encode(str(new))
+        before = sorted(p for p in self.here.rglob("*") if p.is_file())
+        out = self.run_sync("mv", "-n", str(self.project_dir), str(new))
+        self.assertIn(f"move      {new} -> work ({self.here}/.claude)", out)
+        self.assertEqual(before, sorted(p for p in self.here.rglob("*") if p.is_file()))
+        self.run_sync("mv", str(self.project_dir), str(new))
+        moved = self.here / ".claude" / "projects" / enc / f"{U1}.jsonl"
+        self.assertEqual(json.loads(moved.read_text())["cwd"], str(new))
+        self.assertFalse(proj.exists())
+        self.assertFalse((self.here / ".claude-personal" / "projects" / enc).exists())
+
+    def test_mv_with_an_account_leaves_the_sessions_in_it(self):
+        self.personal_session()
+        (self.here / "elsewhere").mkdir()
+        new = self.here / "elsewhere" / "demo"
+        self.run_sync("mv", "-a", "personal", str(self.project_dir), str(new))
+        enc = claude_sync.encode(str(new))
+        self.assertTrue((self.here / ".claude-personal" / "projects" / enc).is_dir())
+
+    def test_mv_refuses_before_moving_when_the_new_account_has_no_dir(self):
+        self.config_text = "default = work\n[dirs]\n~/src = personal\n~/lab = lab\n"
+        (self.here / ".config" / "claude-user" / "config").write_text(self.config_text)
+        self.personal_session()
+        out = self.run_sync("mv", str(self.project_dir), str(self.here / "lab" / "demo"), ok=False)
+        self.assertIn("create it with: claude-user init lab", out)
+        self.assertTrue(self.project_dir.is_dir())
 
     def test_claude_json_follows_the_claude_dir(self):
         with mock.patch.dict(os.environ, HOME=str(self.here)):
@@ -931,16 +963,43 @@ class SplitTest(AccountFixture):
         self.assertTrue(self.proj.exists())
 
     def test_to_and_from(self):
-        self.assertIn(
-            "already in", self.run_sync("split", str(self.project_dir), "--to", "work", ok=False)
-        )
-        self.run_sync("split", str(self.project_dir))
-        self.run_sync("split", str(self.project_dir), "--from", "personal", "--to", "work")
+        project = str(self.project_dir)
+        self.assertIn("nothing to split", self.run_sync("split", project, "--to", "work"))
+        out = self.run_sync("split", project, "--from", "work", "--to", "work", ok=False)
+        self.assertIn("are both", out)
+        self.assertIn("nothing to split", self.run_sync("split", project, "--from", "personal"))
+        self.run_sync("split", project)
+        self.run_sync("split", project, "--to", "work")  # found in personal without --from
         self.assertTrue((self.proj / f"{U1}.jsonl").exists())
         self.assertEqual(self.displays(self.work), ["a", "b", "c"])
 
+    def test_split_finds_the_account_that_holds_the_project(self):
+        self.run_sync("split", "--all")
+        self.config_path = self.here / ".config" / "claude-user" / "config"
+        self.config_path.write_text("default = work\n")  # now the project is work's
+        out = self.run_sync("split", str(self.project_dir))
+        self.assertIn(f"move      {self.project_dir} -> work", out)
+        self.assertTrue((self.proj / f"{U1}.jsonl").exists())
+        self.assertEqual(self.displays(self.work), ["a", "b", "c"])
+
+    def test_split_leaves_a_nested_directory_of_another_account(self):
+        nested = self.project_dir / "vendor"
+        nested.mkdir()
+        self.session(nested, U3)
+        with (self.here / ".config" / "claude-user" / "config").open("a") as f:
+            f.write("~/src/demo/vendor = work\n")
+        self.run_sync("split", str(self.project_dir))
+        self.assertFalse(self.proj.exists())
+        self.assertTrue((self.work / "projects" / claude_sync.encode(str(nested))).is_dir())
+
+    def test_a_missing_account_dir_names_the_fix(self):
+        shutil.rmtree(self.personal)
+        out = self.run_sync("split", str(self.project_dir), ok=False)
+        self.assertIn("create it with: claude-user init personal", out)
+        self.assertTrue(self.proj.exists())
+
     def test_syncs_carry_a_split_made_on_one_machine_only(self):
-        self.run_sync("sync", "@local", "--all", "--account", "work")
+        self.run_sync("sync", "@local", "--all", "-a", "work")
         there_work, there_personal = self.there / ".claude-work", self.there / ".claude"
         self.assertTrue((there_work / "projects" / self.enc / f"{U1}.jsonl").exists())
         self.run_sync("split", "--all")

@@ -39,6 +39,7 @@ MASS_DELETE = (
 )  # refuse to delete more than this many files AND this fraction of the scope
 
 
+PROG = "claude-sync"  # names the command in messages; claude-user sets its own
 ACCOUNT_DIR = None  # the selected account's Claude dir; see select_account()
 
 
@@ -1208,11 +1209,15 @@ def cmd_mv(args) -> None:
         sys.exit(f"claude-sync: can't move {old} into itself")
     account = command_account(args, old)
     select_account(account, "here")
-    if not args.account and (to := account_of(new, load_user_config())[0]) != account:
-        print(
-            f"claude-sync: {new} belongs to account {to or 'default'}, but its sessions stay in "
-            f"{claude_dir()}; to move them: claude-sync split {new}",
-            file=sys.stderr,
+    # A directory that changes account by moving takes its sessions there with it.
+    user_config = load_user_config()
+    to = account if args.account else account_of(new, user_config)[0]
+    target = account_dir(to, user_config)
+    follow = target != account_dir(account, user_config)
+    if follow and target != Path.home() / ".claude" and not target.is_dir():
+        sys.exit(
+            f"claude-sync: {new} belongs to account {to}, which has no {target}; "
+            f"create it with: claude-user init {to}"
         )
     if os.path.lexists(old):
         if not os.path.isdir(old):
@@ -1281,6 +1286,10 @@ def cmd_mv(args) -> None:
 
     if not args.dry_run:
         os.close(local_lock)
+    if follow and args.dry_run:
+        print(f"move      {new} -> {to or 'default'} ({target})")
+    elif follow and (moves := misplaced(user_config, [os.path.realpath(new)], [claude_dir()])):
+        move_projects(moves, user_config, dry_run=False)
 
 
 # -------------------------------------------------------------------- split
@@ -1360,7 +1369,7 @@ def move_entry(src: Path, dst: Path, dry_run: bool) -> None:
     if dst.exists() or dst.is_symlink():
         same = src.is_file() and dst.is_file() and file_hash(src) == file_hash(dst)
         if not same:
-            sys.exit(f"claude-sync: {dst} already exists and differs from {src}")
+            sys.exit(f"{PROG}: {dst} already exists and differs from {src}")
         if not dry_run:
             src.unlink()
         return
@@ -1460,34 +1469,56 @@ class ProjectMove:
         return self.proj.parent.parent
 
 
-def split_plan(args, config: UserConfig, src: Path) -> list[ProjectMove]:
-    """The projects to move out of the Claude dir src."""
-    if args.dir:
-        d = os.path.abspath(args.dir)
-        to = check_account(args.to, "--to") if args.to else account_of(d, config)[0]
-        return [
-            ProjectMove(proj, project_cwd(proj) or d, to) for proj, _ in project_moves(d, d, src)
-        ]
-    moves, history = [], history_dirs(src)
-    for proj in sorted((src / "projects").glob("*")):
-        if proj.is_symlink() or not proj.is_dir():
-            continue
-        if (cwd := project_home(proj, history)[0]) is None:
-            print(f"claude-sync: skipping {proj}: its directory is unknown", file=sys.stderr)
-            continue
-        to = account_of(cwd, config)[0]
-        if account_dir(to, config) != src:
-            moves.append(ProjectMove(proj, cwd, to))
+def misplaced(
+    config: UserConfig, within: list[str] | None = None, sources: list[Path] | None = None
+) -> list[ProjectMove]:
+    """The projects held in a Claude dir other than their account's, each with the
+    account it belongs to: all of them, or those of the directories within, resolved,
+    and of the directories inside them. sources are the Claude dirs to look in
+    (default: every one here)."""
+    moves = []
+    for src in claude_dirs(config) if sources is None else sources:
+        history = history_dirs(src)
+        for proj in sorted((src / "projects").glob("*")):
+            if proj.is_symlink() or not proj.is_dir():
+                continue
+            if (cwd := project_home(proj, history)[0]) is None:
+                if within is None:
+                    print(f"{PROG}: skipping {proj}: its directory is unknown", file=sys.stderr)
+                continue
+            real = os.path.realpath(cwd)
+            if within is not None and not any(moved(real, d, d) for d in within):
+                continue
+            to = account_of(cwd, config)[0]
+            if account_dir(to, config) != src:
+                moves.append(ProjectMove(proj, cwd, to))
     return moves
 
 
-def move_projects(moves: list[ProjectMove], config: UserConfig, dry_run: bool) -> None:
+def forced_moves(
+    d: str, to: str | None, config: UserConfig, sources: list[Path]
+) -> list[ProjectMove]:
+    """The projects of d and of the directories inside it, to move to account to
+    whichever account they belong to."""
+    target = account_dir(to, config)
+    return [
+        ProjectMove(proj, project_cwd(proj) or d, to)
+        for src in sources
+        if src != target
+        for proj, _ in project_moves(d, d, src)
+    ]
+
+
+def move_projects(moves: list[ProjectMove], config: UserConfig, dry_run: bool, commit=None) -> None:
     """Move each project's sessions, session data, prompts and settings to its account's
-    Claude dir. Everything is checked before the first move."""
+    Claude dir. Everything is checked before the first move; commit, if given, is
+    called once the checks have passed, unless dry_run."""
     targets = {m.account: account_dir(m.account, config) for m in moves}
     for account, d in targets.items():
         if d != Path.home() / ".claude" and not d.is_dir():
-            sys.exit(f"claude-sync: account {account} has no {d} here; create it first")
+            sys.exit(
+                f"{PROG}: account {account} has no {d}; create it with: claude-user init {account}"
+            )
     roots = sorted({m.src for m in moves} | set(targets.values()))
     cwds = {m.cwd for m in moves}
     open_ = [
@@ -1498,7 +1529,7 @@ def move_projects(moves: list[ProjectMove], config: UserConfig, dry_run: bool) -
     ]
     if open_:
         sys.exit(
-            "claude-sync: close the sessions running in these projects first:\n"
+            f"{PROG}: close the sessions running in these projects first:\n"
             + "\n".join(f"  {describe(info)}" for info in open_)
         )
     if not dry_run:
@@ -1518,6 +1549,8 @@ def move_projects(moves: list[ProjectMove], config: UserConfig, dry_run: bool) -
     for e, dst in entries:  # all the checks before the first move
         move_entry(e, dst, dry_run=True)
     if not dry_run:
+        if commit:
+            commit()
         for e, dst in entries:
             move_entry(e, dst, dry_run=False)
 
@@ -1538,12 +1571,19 @@ def cmd_split(args) -> None:
     if args.to and not args.dir:
         sys.exit("claude-sync: --to needs a directory")
     config = load_user_config()
-    source = check_account(args.from_, "--from") if args.from_ else config.default
-    select_account(source, "here")
-    src = claude_dir()
-    moves = split_plan(args, config, src)
-    if any(account_dir(m.account, config) == src for m in moves):
-        sys.exit(f"claude-sync: {args.dir} is already in {source or 'the default'}'s {src}")
+    sources = None
+    if args.from_:
+        select_account(check_account(args.from_, "--from"), "here")
+        sources = [claude_dir()]
+    if args.to:
+        to = check_account(args.to, "--to")
+        if sources == [account_dir(to, config)]:
+            sys.exit(f"claude-sync: --from and --to are both {sources[0]}")
+        d = os.path.abspath(args.dir)
+        moves = forced_moves(d, to, config, sources or claude_dirs(config))
+    else:
+        within = [os.path.realpath(args.dir)] if args.dir else None
+        moves = misplaced(config, within, sources)
     if not moves:
         print("nothing to split")
         return
@@ -1569,23 +1609,23 @@ def main() -> None:
     )
     s.add_argument("--dry-run", "-n", action="store_true", help="print the plan, change nothing")
     s.add_argument("--allow-deletes", action="store_true", help="allow deleting many files at once")
-    s.add_argument("--account", help="the account to sync (default: the project's)")
+    s.add_argument("-a", "--account", help="the account to sync (default: the project's)")
     s.add_argument("--remote-dir", help=argparse.SUPPRESS)  # for testing against a scratch copy
     s.set_defaults(func=cmd_sync)
     m = sub.add_parser("mv", help="rename a project directory and Claude's records of it")
     m.add_argument("old")
     m.add_argument("new")
-    m.add_argument("--account", help="the account whose records to update (default: old's)")
+    m.add_argument("-a", "--account", help="the account whose records to update (default: old's)")
     m.add_argument("--dry-run", "-n", action="store_true", help="print the plan, change nothing")
     m.set_defaults(func=cmd_mv)
-    p = sub.add_parser("split", help="move projects' sessions to the account they belong to")
+    p = sub.add_parser(
+        "split", help="move projects' sessions to the account they belong to (claude-user tidy)"
+    )
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("dir", nargs="?", help="this project and the directories inside it")
     g.add_argument("--all", action="store_true", help="every project, each to its own account")
     p.add_argument("--to", help="the account to move to (default: dir's)")
-    p.add_argument(
-        "--from", dest="from_", help="the account to move from (default: the default account)"
-    )
+    p.add_argument("--from", dest="from_", help="only move out of this account (default: any)")
     p.add_argument("--dry-run", "-n", action="store_true", help="print the plan, change nothing")
     p.set_defaults(func=cmd_split)
 
