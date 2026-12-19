@@ -1,4 +1,4 @@
-.TH CLAUDE-USER 1 "2026-10-29" "agent-tools" "User Commands"
+.TH CLAUDE-USER 1 "2026-12-19" "agent-tools" "User Commands"
 .SH NAME
 claude-user \- run Claude Code as the account a directory belongs to
 .SH SYNOPSIS
@@ -11,11 +11,15 @@ claude-user \- run Claude Code as the account a directory belongs to
 .B claude-user list
 .br
 .B claude-user add
+[\fB\-n\fR]
 .I account
 [\fIdir\fR ...]
 .br
 .B claude-user rm
-[\fIdir\fR ...]
+[\fB\-n\fR] [\fIdir\fR ...]
+.br
+.B claude-user tidy
+[\fB\-n\fR] [\fIdir\fR | \fB\-\-all\fR]
 .br
 .B claude-user default
 [\fIaccount\fR]
@@ -50,6 +54,22 @@ Which account a directory belongs to is set per machine in the config file:
 a directory belongs to the account of the longest configured directory that
 contains it, matched on whole path components, and to the default account if
 none does. Directories are resolved through symlinks before matching.
+.PP
+A project's history, its sessions, memory, prompts and settings, is kept in
+its account's config dir.
+.B add
+and
+.B rm
+change which account a directory belongs to and move the history of the
+projects in it along, so the two never disagree. To work on a project as
+another account for a while and keep its history:
+.PP
+.RS
+.nf
+claude-user add work     # this project is work's now
+claude-user rm           # back to what it was
+.fi
+.RE
 .SH COMMANDS
 .TP
 .BR show " [\fIDIR\fR]"
@@ -87,18 +107,50 @@ Make each
 .I dir
 (default: the current directory) and everything in it belong to
 .IR account ,
-replacing any entry for it. Each
+replacing any entry for it, and move the history of the projects in it to
+.IR account 's
+config dir, from whichever config dir holds it. Projects in a directory
+inside
+.I dir
+that has its own entry stay with that entry's account. Each
 .I dir
 must be below
 .IR ~ :
 set the default account for
 .I ~
 itself.
+.IP
+Nothing changes, the config included, if the history can't move: while a
+session is running in one of the projects, when
+.I account
+has history to receive but no config dir yet, or when a file is in both
+config dirs and differs.
+.B \-n
+prints what would change.
 .TP
 .BR rm " [\fIdir\fR ...]"
 Remove the entry for each
 .I dir
-(default: the current directory). Nothing is removed if one has no entry.
+(default: the current directory), and move the history of its projects to the
+account they belong to without it, as
+.B add
+does. Nothing is removed if one has no entry.
+.TP
+.BR tidy " [\fIdir\fR | \fB\-\-all\fR]"
+Move history to the config dir of the account its directory belongs to: that
+of
+.I dir
+(default: the current directory) and the directories inside it, or with
+.B \-\-all
+of every project, in every config dir here. For a config edited by hand, or a
+.I ~/.claude
+that held every account before the accounts were set up;
+.B diagnose
+says when it is needed. See
+.B SPLITTING ACCOUNTS
+in
+.BR claude\-sync (1)
+for what moves and how a project's directory is found.
 .TP
 .BR default " [\fIaccount\fR]"
 Print, or set, the account that owns
@@ -138,7 +190,7 @@ whether it is gone or belongs in another config dir. A project whose sessions
 don't say its directory is matched by name to one in
 .I history.jsonl
 or to an existing one, as
-.BR "claude\-sync split \-\-all" " does."
+.BR "tidy \-\-all" " does."
 Then check the
 setup and print a line for each finding: whether each account's
 config dir exists, which login it has, whether two accounts share a login,

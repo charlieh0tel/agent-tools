@@ -16,8 +16,10 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+import claude_sync
 from claude_sync import (
     CONFIG,
+    UserConfig,
     account_dir,
     account_of,
     check_account,
@@ -27,6 +29,8 @@ from claude_sync import (
     claude_json,
     history_dirs,
     load_user_config,
+    misplaced,
+    move_projects,
     project_home,
     resolve_dir,
     stray_dirs,
@@ -124,10 +128,34 @@ def cmd_list(args) -> None:
         print(f"{tilde(d)}  {account}  {tilde(account_dir(account, config))}")
 
 
+def set_dirs(changes: dict[str, str | None], dry_run: bool) -> None:
+    """Give each directory of changes its account, or remove its entry if that is None,
+    and move the history of the projects in them to the accounts they now belong to, so
+    that the config and the Claude dirs never disagree. Nothing changes if the history
+    can't move, as while a session runs there."""
+    config = load_user_config()
+    dirs = {d: a for d, a in {**config.dirs, **changes}.items() if a is not None}
+    after = UserConfig(config.default, dirs)
+
+    def commit() -> None:
+        for d, account in changes.items():
+            entry = f"{tilde(d)} = {account}" if account else None
+            edit_config("dirs", lambda key, d=d: resolve_dir(key) == d, entry)
+
+    if dry_run:
+        for d, account in changes.items():
+            print(
+                f"config    {tilde(d)} = {account}" if account else f"config    remove {tilde(d)}"
+            )
+    if moves := misplaced(after, list(changes)):
+        move_projects(moves, after, dry_run, commit)
+    elif not dry_run:
+        commit()
+
+
 def cmd_add(args) -> None:
     account = check_account(args.account, "claude-user")
-    for d in [config_dir_arg(d) for d in args.dirs]:  # all checked before any is added
-        edit_config("dirs", lambda key, d=d: resolve_dir(key) == d, f"{tilde(d)} = {account}")
+    set_dirs({config_dir_arg(d): account for d in args.dirs}, args.dry_run)
 
 
 def cmd_rm(args) -> None:
@@ -135,8 +163,16 @@ def cmd_rm(args) -> None:
     config = load_user_config()
     if missing := [tilde(d) for d in dirs if d not in config.dirs]:
         sys.exit(f"claude-user: no entry for {', '.join(missing)}")
-    for d in dirs:
-        edit_config("dirs", lambda key, d=d: resolve_dir(key) == d, None)
+    set_dirs(dict.fromkeys(dirs), args.dry_run)
+
+
+def cmd_tidy(args) -> None:
+    config = load_user_config()
+    moves = misplaced(config, None if args.all else [resolve_dir(args.dir or ".")])
+    if not moves:
+        print("nothing to move")
+        return
+    move_projects(moves, config, args.dry_run)
 
 
 def cmd_default(args) -> None:
@@ -236,12 +272,10 @@ def diagnose(config, held: dict[Path, list]) -> list[tuple[bool, str]]:
         for _, cwd, _ in held.get(d, []):
             if cwd is not None and account_dir(to := account_of(cwd, config)[0], config) != d:
                 counts[to] = counts.get(to, 0) + 1
-        split = "claude-sync split --all" + (
-            f" --from {account}" if account != config.default else ""
-        )
         for to, n in sorted(counts.items(), key=lambda item: item[0] or ""):
             whose = to or "the default account"
-            out.append((False, f"{name}: holds {n} projects of {whose}; move them with: {split}"))
+            fix = "move them with: claude-user tidy --all"
+            out.append((False, f"{name}: holds {n} projects of {whose}; {fix}"))
     for who, accounts in logins.items():
         if len(accounts) > 1:
             out.append((False, f"{', '.join(accounts)} are all logged in as {who}"))
@@ -347,13 +381,24 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("args", nargs="*", help="arguments for claude")
     p = sub.add_parser("list", help="the default account and the directories of each account")
     p.set_defaults(func=cmd_list)
-    p = sub.add_parser("add", help="make directories and everything in them belong to an account")
+    dry_run = {"action": "store_true", "help": "print what would change, change nothing"}
+    p = sub.add_parser(
+        "add", help="make directories belong to an account, and move their history to it"
+    )
     p.add_argument("account")
     p.add_argument("dirs", nargs="*", default=["."], metavar="dir", help="default: the cwd")
+    p.add_argument("-n", "--dry-run", **dry_run)
     p.set_defaults(func=cmd_add)
-    p = sub.add_parser("rm", help="remove directories' entries")
+    p = sub.add_parser("rm", help="remove directories' entries, and move their history back")
     p.add_argument("dirs", nargs="*", default=["."], metavar="dir", help="default: the cwd")
+    p.add_argument("-n", "--dry-run", **dry_run)
     p.set_defaults(func=cmd_rm)
+    p = sub.add_parser("tidy", help="move history to the account its directory belongs to")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("dir", nargs="?", help="this project and those inside it (default: the cwd)")
+    g.add_argument("--all", action="store_true", help="every project")
+    p.add_argument("-n", "--dry-run", **dry_run)
+    p.set_defaults(func=cmd_tidy)
     p = sub.add_parser("default", help="show or set the account that owns ~/.claude here")
     p.add_argument("account", nargs="?")
     p.set_defaults(func=cmd_default)
@@ -366,6 +411,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_login)
     p = sub.add_parser("diagnose", help="check the accounts' config dirs, logins and projects")
     p.set_defaults(func=cmd_diagnose)
+    claude_sync.PROG = "claude-user"
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["run"]:
         account, rest = run_args(argv[1:])
