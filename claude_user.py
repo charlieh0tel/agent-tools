@@ -17,18 +17,19 @@ from collections.abc import Callable
 from pathlib import Path
 
 from claude_sync import (
-    ACCOUNT,
     CONFIG,
     account_dir,
     account_of,
     check_account,
     check_account_dir,
+    claude_dirs,
     claude_exe,
     claude_json,
     history_dirs,
     load_user_config,
     project_home,
     resolve_dir,
+    stray_dirs,
     user_config_path,
     write_file,
 )
@@ -180,16 +181,6 @@ def login(d: Path) -> str | None:
     return f"{email} ({org})" if email and org else email
 
 
-def stray_dirs(config) -> list[Path]:
-    """~/.claude-NAME dirs that are no account's config dir under this config."""
-    used = {account_dir(a, config) for a in {config.default, *config.dirs.values()}}
-    return sorted(
-        d
-        for d in Path.home().glob(".claude-*")
-        if d.is_dir() and ACCOUNT.fullmatch(d.name[len(".claude-") :]) and d not in used
-    )
-
-
 def held_projects(d: Path) -> list[tuple[Path, str | None, str | None]]:
     """Config dir d's project dirs, each with the directory it is for and how that was
     found if not from its sessions (see project_home)."""
@@ -199,12 +190,6 @@ def held_projects(d: Path) -> list[tuple[Path, str | None, str | None]]:
         for proj in sorted((d / "projects").glob("*"))
         if proj.is_dir() and not proj.is_symlink()
     ]
-
-
-def claude_dirs(config) -> list[Path]:
-    """The config dirs here: the accounts' that exist and the stray ones."""
-    accounts = {account_dir(a, config) for a in {None, config.default, *config.dirs.values()}}
-    return sorted({d for d in accounts if d.is_dir()} | set(stray_dirs(config)))
 
 
 def inventory(config, held: dict[Path, list]) -> list[str]:

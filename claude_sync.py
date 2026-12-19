@@ -160,6 +160,22 @@ def account_dir(account: str | None, config: UserConfig) -> Path:
     return Path.home() / f".claude-{account}"
 
 
+def stray_dirs(config: UserConfig) -> list[Path]:
+    """~/.claude-NAME dirs that are no account's config dir under this config."""
+    used = {account_dir(a, config) for a in {config.default, *config.dirs.values()}}
+    return sorted(
+        d
+        for d in Path.home().glob(".claude-*")
+        if d.is_dir() and ACCOUNT.fullmatch(d.name[len(".claude-") :]) and d not in used
+    )
+
+
+def claude_dirs(config: UserConfig) -> list[Path]:
+    """The config dirs here: the accounts' that exist and the stray ones."""
+    accounts = {account_dir(a, config) for a in {None, config.default, *config.dirs.values()}}
+    return sorted({d for d in accounts if d.is_dir()} | set(stray_dirs(config)))
+
+
 def select_account(account: str | None, where: str) -> None:
     """Work in account's Claude dir from now on; None is the default account. Each
     machine maps the name with its own config: the default account uses ~/.claude."""
@@ -1153,13 +1169,14 @@ def first_cwd(transcript: Path) -> str | None:
     return None
 
 
-def project_moves(old: str, new: str) -> list[tuple[Path, Path]]:
-    """Project dirs of old and of the directories inside it, with their new names.
+def project_moves(old: str, new: str, root: Path | None = None) -> list[tuple[Path, Path]]:
+    """Project dirs of old and of the directories inside it, in the Claude dir root
+    (default: the selected account's), with their new names.
 
     The encoding is lossy (/a/b-c and /a/b/c share a name), so a dir whose name
     matches is checked against the cwds its sessions recorded.
     """
-    projects = claude_dir() / "projects"
+    projects = (root or claude_dir()) / "projects"
     enc_old, enc_new = encode(old), encode(new)
     if not projects.is_dir():
         return []
@@ -1429,26 +1446,90 @@ def move_records(src: Path, dst: Path, cwds: set[str], dry_run: bool) -> None:
     print(f"move      settings of {len(settings['projects'])} projects")
 
 
-def split_plan(args, config: UserConfig, src: Path) -> dict[str, list[tuple[Path, str]]]:
-    """{target account: [(project dir, its cwd), ...]} of the projects to move."""
-    plan = {}
+@dataclass(frozen=True)
+class ProjectMove:
+    """A project dir to move to the Claude dir of account, and the directory it is for."""
+
+    proj: Path
+    cwd: str
+    account: str | None
+
+    @property
+    def src(self) -> Path:
+        """The Claude dir it is in."""
+        return self.proj.parent.parent
+
+
+def split_plan(args, config: UserConfig, src: Path) -> list[ProjectMove]:
+    """The projects to move out of the Claude dir src."""
     if args.dir:
         d = os.path.abspath(args.dir)
         to = check_account(args.to, "--to") if args.to else account_of(d, config)[0]
-        for proj, _ in project_moves(d, d):
-            plan.setdefault(to, []).append((proj, project_cwd(proj) or d))
-    else:
-        history = history_dirs(src)
-        for proj in sorted((src / "projects").glob("*")):
-            if proj.is_symlink() or not proj.is_dir():
-                continue
-            if (cwd := project_home(proj, history)[0]) is None:
-                print(f"claude-sync: skipping {proj}: its directory is unknown", file=sys.stderr)
-                continue
-            to = account_of(cwd, config)[0]
-            if account_dir(to, config) != src:
-                plan.setdefault(to, []).append((proj, cwd))
-    return plan
+        return [
+            ProjectMove(proj, project_cwd(proj) or d, to) for proj, _ in project_moves(d, d, src)
+        ]
+    moves, history = [], history_dirs(src)
+    for proj in sorted((src / "projects").glob("*")):
+        if proj.is_symlink() or not proj.is_dir():
+            continue
+        if (cwd := project_home(proj, history)[0]) is None:
+            print(f"claude-sync: skipping {proj}: its directory is unknown", file=sys.stderr)
+            continue
+        to = account_of(cwd, config)[0]
+        if account_dir(to, config) != src:
+            moves.append(ProjectMove(proj, cwd, to))
+    return moves
+
+
+def move_projects(moves: list[ProjectMove], config: UserConfig, dry_run: bool) -> None:
+    """Move each project's sessions, session data, prompts and settings to its account's
+    Claude dir. Everything is checked before the first move."""
+    targets = {m.account: account_dir(m.account, config) for m in moves}
+    for account, d in targets.items():
+        if d != Path.home() / ".claude" and not d.is_dir():
+            sys.exit(f"claude-sync: account {account} has no {d} here; create it first")
+    roots = sorted({m.src for m in moves} | set(targets.values()))
+    cwds = {m.cwd for m in moves}
+    open_ = [
+        info
+        for root in roots
+        for info in live_sessions(root).values()
+        if any(moved(info.get("cwd"), cwd, cwd) for cwd in cwds)
+    ]
+    if open_:
+        sys.exit(
+            "claude-sync: close the sessions running in these projects first:\n"
+            + "\n".join(f"  {describe(info)}" for info in open_)
+        )
+    if not dry_run:
+        locks = [lock_local(root) for root in roots]
+
+    # Each project's entries and where they go: session data first, then the project
+    # dir, which a rerun after a failure reads the session uuids from again.
+    entries = []
+    for m in moves:
+        target = targets[m.account]
+        print(f"move      {m.cwd} -> {m.account or 'default'} ({target})")
+        for uuid in sorted(t.stem for t in m.proj.glob("*.jsonl")):
+            for name in SESSION_DIRS:
+                for e in sorted((m.src / name).glob(f"{uuid}*")):
+                    entries.append((e, target / name / e.name))
+        entries.append((m.proj, target / "projects" / m.proj.name))
+    for e, dst in entries:  # all the checks before the first move
+        move_entry(e, dst, dry_run=True)
+    if not dry_run:
+        for e, dst in entries:
+            move_entry(e, dst, dry_run=False)
+
+    records = {}
+    for m in moves:
+        records.setdefault((m.src, targets[m.account]), set()).add(m.cwd)
+    for (src, target), moved_cwds in records.items():
+        move_records(src, target, moved_cwds, dry_run)
+
+    if not dry_run:
+        for fd in locks:
+            os.close(fd)
 
 
 def cmd_split(args) -> None:
@@ -1460,55 +1541,13 @@ def cmd_split(args) -> None:
     source = check_account(args.from_, "--from") if args.from_ else config.default
     select_account(source, "here")
     src = claude_dir()
-    plan = split_plan(args, config, src)
-    targets = {}
-    for to in plan:
-        select_account(to, "here")
-        targets[to] = claude_dir()
-        if targets[to] == src:
-            sys.exit(f"claude-sync: {args.dir} is already in {source or 'the default'}'s {src}")
-    if not plan:
+    moves = split_plan(args, config, src)
+    if any(account_dir(m.account, config) == src for m in moves):
+        sys.exit(f"claude-sync: {args.dir} is already in {source or 'the default'}'s {src}")
+    if not moves:
         print("nothing to split")
         return
-
-    cwds = {cwd for moves in plan.values() for _, cwd in moves}
-    open_ = [
-        info
-        for root in (src, *targets.values())
-        for info in live_sessions(root).values()
-        if any(moved(info.get("cwd"), cwd, cwd) for cwd in cwds)
-    ]
-    if open_:
-        sys.exit(
-            "claude-sync: close the sessions running in these projects first:\n"
-            + "\n".join(f"  {describe(info)}" for info in open_)
-        )
-    if not args.dry_run:
-        locks = [lock_local(root) for root in {src, *targets.values()}]
-
-    # Each project's entries and where they go: session data first, then the project
-    # dir, which a rerun after a failure reads the session uuids from again.
-    entries = []
-    for to, moves in plan.items():
-        for proj, cwd in moves:
-            print(f"move      {cwd} -> {to or 'default'} ({targets[to]})")
-            for uuid in sorted(t.stem for t in proj.glob("*.jsonl")):
-                for name in SESSION_DIRS:
-                    for e in sorted((src / name).glob(f"{uuid}*")):
-                        entries.append((e, targets[to] / name / e.name))
-            entries.append((proj, targets[to] / "projects" / proj.name))
-    for e, dst in entries:  # all the checks before the first move
-        move_entry(e, dst, dry_run=True)
-    if not args.dry_run:
-        for e, dst in entries:
-            move_entry(e, dst, dry_run=False)
-
-    for to, moves in plan.items():
-        move_records(src, targets[to], {cwd for _, cwd in moves}, args.dry_run)
-
-    if not args.dry_run:
-        for fd in locks:
-            os.close(fd)
+    move_projects(moves, config, args.dry_run)
 
 
 def main() -> None:
