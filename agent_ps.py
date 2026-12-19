@@ -407,7 +407,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--json", action="store_true", help="JSON output")
     ap.add_argument(
-        "--kind", action="append", choices=AGENT_KINDS, help="filter by agent kind (repeatable)"
+        "-k",
+        "--kind",
+        action="append",
+        choices=AGENT_KINDS,
+        help="filter by agent kind (repeatable)",
     )
     ap.add_argument(
         "--tree", action="store_true", help="show wrapper/child processes instead of collapsing"
