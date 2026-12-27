@@ -32,6 +32,8 @@ SYNC = "claude-sync"  # our own dir inside ~/.claude: lock, state/, trash/, inco
 EXCLUDE = {"sessions-index.json"}
 HISTORY = "history.jsonl"
 CONFIG = ["CLAUDE.md", "settings.json", "keybindings.json", "skills"]
+SETTLED = ("idle", "waiting")  # statuses of a running session that isn't writing its transcript
+EXIT_SKIPPED = 3  # the sync finished, but left sessions out
 TRASH_DAYS = 30
 MASS_DELETE = (
     20,
@@ -382,7 +384,9 @@ def live_sessions(root: Path | None = None) -> dict:
         if (s := read_session(f)) is None:
             continue
         if "pid" in s and proc_start(s["pid"]) == s.get("procStart"):
-            live[s["sessionId"]] = {k: s.get(k) for k in ("pid", "status", "tmux", "name", "cwd")}
+            live[s["sessionId"]] = {
+                k: s.get(k) for k in ("pid", "status", "waitingFor", "tmux", "name", "cwd")
+            }
     return live
 
 
@@ -654,7 +658,7 @@ def apply_live(plan: list, local: dict, remote_: dict, live: dict, host: str) ->
     """Turn actions that would touch a running session into skips.
 
     live maps side ("local" or host) -> {sessionId: info}. Returns
-    {sessionId: (side, info)} for idle sessions that are being copied from.
+    {sessionId: (side, info)} for idle or waiting sessions that are being copied from.
     """
     snapshots = {}
     for item in plan:
@@ -674,7 +678,7 @@ def apply_live(plan: list, local: dict, remote_: dict, live: dict, host: str) ->
         elif sid in live[src] and not action.startswith("del-"):
             info = live[src][sid]
             src_entry = (local if src == "local" else remote_)[rel]
-            if info.get("status") != "idle":
+            if info.get("status") not in SETTLED:
                 item[0], item[2] = "skip", f"busy on {src}"
             elif not src_entry.get("complete", True):
                 item[0], item[2] = "skip", f"partial last line on {src}"
@@ -696,8 +700,11 @@ def human(n: int) -> str:
 
 
 def describe(info: dict) -> str:
+    status = str(info.get("status"))
+    if info.get("waitingFor"):
+        status += f" for {info['waitingFor']}"
     return (
-        f"pid {info['pid']}, {info.get('status')}, tmux {info.get('tmux') or '-'}, "
+        f"pid {info['pid']}, {status}, tmux {info.get('tmux') or '-'}, "
         f"name {info.get('name') or '-'}"
     )
 
@@ -713,16 +720,25 @@ ARROWS = {
 }
 
 
+def skipped_sessions(plan: list) -> dict[str, str]:
+    """{sessionId: why} for the sessions the plan leaves out, in whole or in part."""
+    return {session_of(rel): why for action, rel, why in plan if action == "skip"}
+
+
+def report_skipped(skipped: dict[str, str], live: dict) -> None:
+    for sid, why in sorted(skipped.items()):
+        info = live[why.rsplit(" on ", 1)[-1]][sid]
+        fix = "close it" if "open on" in why else "let it finish or close it"
+        print(
+            f"NOT SYNCED  {sid[:8]}  {info.get('cwd') or '-'}: {why} ({describe(info)}); "
+            f"{fix}, then sync again",
+            file=sys.stderr,
+        )
+
+
 def print_plan(
     plan: list, local: dict, remote_: dict, live: dict, snapshots: dict, host: str
 ) -> None:
-    skipped = {}
-    for action, rel, detail in plan:
-        if action == "skip":
-            skipped[(session_of(rel), detail)] = skipped.get((session_of(rel), detail), 0) + 1
-    for (sid, why), n in sorted(skipped.items()):
-        info = live[why.rsplit(" on ", 1)[-1]].get(sid)
-        print(f"skip      {sid[:8]}  {why} ({describe(info) if info else f'{n} files'})")
     for sid, (side, info) in sorted(snapshots.items()):
         print(f"warn      {sid[:8]}  copying a snapshot; still open on {side} ({describe(info)})")
 
@@ -741,7 +757,7 @@ def print_plan(
     for action, *_ in plan:
         counts[action] = counts.get(action, 0) + 1
     if "skip" in counts:
-        counts["skip"] = f"{len({s for s, _ in skipped})} sessions"
+        counts["skip"] = f"{len(skipped_sessions(plan))} sessions"
     order = (
         "push",
         "pull",
@@ -1066,6 +1082,12 @@ def cmd_sync(args) -> None:
         save_base(peer, me, new_base(plan, local, remote_, base, merged), remote)
         remote.unlock()
         os.close(local_lock)
+
+    if skipped := skipped_sessions(plan):
+        sys.stdout.flush()  # so that this comes last, where it is seen
+        report_skipped(skipped, live)
+        if not args.dry_run:
+            sys.exit(EXIT_SKIPPED)
 
 
 # --------------------------------------------------------------------- move

@@ -50,7 +50,11 @@ saves the remote one as a conflict copy.
 and memory indexes are merged.
 .PP
 Sessions open on the receiving side, or busy on the sending side, are skipped
-and reported with their pid and tmux pane.
+and reported last, as
+.BR "NOT SYNCED" ,
+with their pid and tmux pane; everything else is still synced. A session that is
+idle or waiting for an answer, such as to a permission prompt, on the sending
+side is copied as it stands.
 .SH OPTIONS
 .TP
 .BI \-\-project " DIR"
@@ -206,6 +210,20 @@ but there the prompts come back to the source account's
 .I history.jsonl
 and the settings stay in its
 .IR .claude.json .
+.SH EXIT STATUS
+.TP
+.B 0
+Success. A dry run that would skip sessions also exits with 0.
+.TP
+.B 1
+An error stopped the command.
+.TP
+.B 2
+Invalid usage.
+.TP
+.B 3
+The sync finished, but skipped the sessions it reported as
+.BR "NOT SYNCED" .
 .SH ENVIRONMENT
 .TP
 .B CLAUDE_SYNC_MACHINE_ID

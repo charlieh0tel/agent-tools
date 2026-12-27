@@ -50,15 +50,21 @@ class SyncTest(unittest.TestCase):
     def transcript(self, uuid: str) -> str:
         return f"projects/{ENC}/{uuid}.jsonl"
 
-    def mark_live(self, side: Path, uuid: str, status: str) -> None:
+    def mark_live(self, side: Path, uuid: str, status: str, **fields: str) -> None:
         pid = os.getpid()
         (side / "sessions" / f"{pid}.json").write_text(
             json.dumps(
-                {"pid": pid, "sessionId": uuid, "procStart": proc_start(pid), "status": status}
+                {
+                    "pid": pid,
+                    "sessionId": uuid,
+                    "procStart": proc_start(pid),
+                    "status": status,
+                    **fields,
+                }
             )
         )
 
-    def sync(self, *extra: str, ok: bool = True) -> str:
+    def sync(self, *extra: str, ok: bool = True, status: int = 0) -> str:
         r = subprocess.run(
             [
                 sys.executable,
@@ -76,7 +82,7 @@ class SyncTest(unittest.TestCase):
             text=True,
         )
         if ok:
-            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertEqual(r.returncode, status, r.stderr + r.stdout)
         else:
             self.assertNotEqual(r.returncode, 0, r.stdout)
         return r.stdout + r.stderr
@@ -185,7 +191,7 @@ class SyncTest(unittest.TestCase):
         self.write(self.local, self.transcript(U1), "a\nX\n")
         self.write(self.remote, self.transcript(U1), "a\nY\n")
         self.mark_live(self.local, U1, "idle")
-        self.assertIn("diverged, but open on local", self.sync())
+        self.assertIn("diverged, but open on local", self.sync(status=claude_sync.EXIT_SKIPPED))
         self.assertEqual(self.read(self.local, self.transcript(U1)), "a\nX\n")
         self.assertEqual(self.read(self.remote, self.transcript(U1)), "a\nY\n")
 
@@ -199,7 +205,7 @@ class SyncTest(unittest.TestCase):
         self.write(self.local, self.transcript(U1), "a\nb\n")
         self.write(self.remote, self.transcript(U1), "a\n")
         self.mark_live(self.remote, U1, "idle")
-        out = self.sync()
+        out = self.sync(status=claude_sync.EXIT_SKIPPED)
         self.assertIn("open on @local", out)
         self.assertEqual(self.read(self.remote, self.transcript(U1)), "a\n")
 
@@ -207,7 +213,7 @@ class SyncTest(unittest.TestCase):
         self.write(self.local, self.transcript(U1), "a\nb\n")
         self.write(self.remote, self.transcript(U1), "a\n")
         self.mark_live(self.local, U1, "busy")
-        out = self.sync()
+        out = self.sync(status=claude_sync.EXIT_SKIPPED)
         self.assertIn("busy on local", out)
         self.assertEqual(self.read(self.remote, self.transcript(U1)), "a\n")
 
@@ -218,10 +224,42 @@ class SyncTest(unittest.TestCase):
         self.assertIn("snapshot", out)
         self.assertEqual(self.read(self.remote, self.transcript(U1)), "a\nb\n")
 
+    def test_waiting_on_sending_side_is_snapshotted(self):
+        self.write(self.local, self.transcript(U1), "a\nb\n")
+        self.mark_live(self.local, U1, "waiting", waitingFor="permission prompt")
+        out = self.sync()
+        self.assertIn("snapshot", out)
+        self.assertIn("waiting for permission prompt", out)
+        self.assertEqual(self.read(self.remote, self.transcript(U1)), "a\nb\n")
+
+    def test_waiting_on_receiving_side_is_skipped(self):
+        self.write(self.local, self.transcript(U1), "a\nb\n")
+        self.write(self.remote, self.transcript(U1), "a\n")
+        self.mark_live(self.remote, U1, "waiting", waitingFor="permission prompt")
+        self.assertIn("open on @local", self.sync(status=claude_sync.EXIT_SKIPPED))
+        self.assertEqual(self.read(self.remote, self.transcript(U1)), "a\n")
+
+    def test_skipped_session_is_reported_last_and_the_rest_synced(self):
+        self.write(self.local, self.transcript(U1), "a\n")
+        self.write(self.local, f"projects/{ENC}/{U1}/subagents/agent-1.jsonl", "a\n")
+        self.write(self.local, self.transcript(U2), "b\n")
+        self.mark_live(self.local, U1, "busy", cwd=PROJECT_DIR)
+        dry = self.sync("-n")  # a dry run reports it too, but did all it was asked
+        self.assertIn("NOT SYNCED", dry)
+        out = self.sync(status=claude_sync.EXIT_SKIPPED)
+        self.assertEqual(out.count("NOT SYNCED"), 1)
+        last = out.splitlines()[-1]
+        self.assertTrue(
+            last.startswith(f"NOT SYNCED  {U1[:8]}  {PROJECT_DIR}: busy on local"), last
+        )
+        self.assertIn("then sync again", last)
+        self.assertFalse((self.remote / self.transcript(U1)).exists())
+        self.assertEqual(self.read(self.remote, self.transcript(U2)), "b\n")
+
     def test_idle_with_partial_last_line_is_skipped(self):
         self.write(self.local, self.transcript(U1), "a\nhalf-writ")
         self.mark_live(self.local, U1, "idle")
-        out = self.sync()
+        out = self.sync(status=claude_sync.EXIT_SKIPPED)
         self.assertIn("partial last line", out)
         self.assertFalse((self.remote / self.transcript(U1)).exists())
 
