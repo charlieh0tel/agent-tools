@@ -37,7 +37,8 @@ process state), `plugins/`, caches, logs and telemetry.
   two tails continued from a common prefix can be merged into one valid file.
 - `sessions/<pid>.json` records a running session. `procStart` equals field 22
   of `/proc/<pid>/stat`, which tells a live process from a reused PID. It also
-  has `status` (`idle`/`busy`) and sometimes a `tmux` pane.
+  has `status` (`idle`/`busy`/`waiting`, the last with
+  `waitingFor`, such as `permission prompt`) and sometimes a `tmux` pane.
 - `claude --resume` loads one chain: from the tip named by the last
   `last-prompt` record's `leafUuid` (in file order, not by timestamp) back
   through `parentUuid` to the root. Other branches stay in the file but the
@@ -60,7 +61,8 @@ sync(host, scope):
     for path in L ∪ R:
         open on the receiving side       -> skip, report
         busy on the sending side         -> skip, report
-        idle on the sending side         -> snapshot up to last complete line, warn
+        idle or waiting on the
+          sending side                   -> snapshot up to last complete line, warn
         one side only, not in base       -> copy
         one side only, in base, other
           side unchanged since base      -> delete it there (copy to trash first)
@@ -106,8 +108,13 @@ sync(host, scope):
   running process doesn't see content pulled in underneath it and keeps
   extending its own copy of the conversation. (Claude opens transcripts per
   write rather than holding them open, so no writes are lost to a replaced file.)
-  Busy on the sending side, skipped. Idle on the sending side, copied up to its
-  last complete line, with a warning. The tool never stops or kills a session;
+  Busy on the sending side, skipped. Idle on the sending side, or waiting for
+  an answer such as a permission prompt, copied up to its last complete line,
+  with a warning. A waiting session's transcript may end in a tool call without
+  a result: `--resume` marks it interrupted, and if both copies are then
+  continued, their chained tails resume too, in either order, though the model
+  may not see the second result of that call. (Tested on 2.1.358.) Skipped
+  sessions are reported last, on stderr, and the sync exits with status 3. The tool never stops or kills a session;
   it reports the pid, name and tmux pane so you can close it.
 - **Divergence** is resolved by chaining the tails: shared prefix, then the
   tail whose first message is older, then the other tail with its root

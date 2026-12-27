@@ -77,7 +77,8 @@ both machines before the next sync.
 
 A session continued on both machines is chained into one conversation, with
 both originals kept as `.conflict-*` copies. Sessions open on the receiving
-side are skipped. See `claude-sync(1)` and
+side, or busy on the sending side, are skipped: they are listed last as
+`NOT SYNCED`, and the exit status is 3. See `claude-sync(1)` and
 [docs/claude-sync-plan.md](docs/claude-sync-plan.md) for the rules.
 
 ## claude-user
