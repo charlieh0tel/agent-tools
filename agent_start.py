@@ -32,16 +32,20 @@ SESSION_VARS = (
     "CLAUDE_CODE_SESSION_ID",
 )
 # Startup file of the pane's bash, whose arguments are the agent's command. It ends with
-# the agent, and gives a prompt only once the agent is suspended. From then on it exits
-# with 0, or remain-on-exit would keep the pane if the last command typed had failed.
+# the agent, and gives a prompt only once the agent is suspended. remain-on-exit is only
+# for an agent that fails, so it is turned off otherwise: tmux 3.4 can miss the shell's
+# exit status and keep the pane, and at the prompt the last command typed may have failed.
 # bash turns on job control only after its startup files, hence set -m.
 BASH_RC = r"""
 set -m
 "$@"
 status=$?
-[ -n "$(jobs -sp)" ] || exit "$status"
-unset status
-trap 'exit 0' EXIT
+suspended=$(jobs -sp)
+if [ "$status" = 0 ] || [ -n "$suspended" ]; then
+    tmux set-option -w -t "$TMUX_PANE" remain-on-exit off
+fi
+[ -n "$suspended" ] || exit "$status"
+unset status suspended
 [ ! -f ~/.bashrc ] || . ~/.bashrc
 """
 # Gives an interactive bash $0 as its startup file and the arguments as its own.

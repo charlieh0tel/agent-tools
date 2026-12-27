@@ -71,6 +71,15 @@ def wait_for(condition):
     return result
 
 
+def exited(pid: int) -> bool:
+    """Whether pid is gone, or a zombie: in a container nothing may reap it once tmux is gone."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return stat.rsplit(")", 1)[1].split()[0] == "Z"
+
+
 def agent_output(home: Path) -> list[str]:
     out = home / "out"
     wait_for(out.exists)
@@ -162,8 +171,9 @@ def test_second_session_of_a_name_is_refused(home, tmux):
 @needs_tmux
 def test_pane_of_a_failed_agent_stays(home, tmux):
     agent_start.main(["-d", "-s", "one", str(home), "--", "fail"])
-    status = wait_for(lambda: tmux("list-panes", "-a", "-F", "#{pane_dead_status}"))
-    assert status == "3"
+    wait_for(lambda: tmux("list-panes", "-a", "-F", "#{pane_dead}") == "1")
+    # tmux 3.4 can miss the status, but must not have another
+    assert tmux("list-panes", "-a", "-F", "#{pane_dead_status}") in ("3", "")
 
 
 @needs_tmux
@@ -213,6 +223,6 @@ def test_bash_history_is_not_truncated(end, home, tmux):
             tmux("send-keys", "-t", "=one:", "true", "Enter", "C-d", "C-d")
         else:
             tmux("kill-session", "-t", "=one")
-        wait_for(lambda: not Path(f"/proc/{pid}").exists())
+        wait_for(lambda: exited(pid))
     wait_for(lambda: tmux("list-sessions") == "")
     assert history.read_text().splitlines()[: len(lines)] == lines
